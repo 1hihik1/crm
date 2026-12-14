@@ -49,16 +49,18 @@ new class extends Component
     public static function purchaseStatuses(): array
     {
         return [
-            'pending' => 'Ожидает',
-            'ordered' => 'Заказано',
+            'pending' => 'Черновик',
+            'ordered' => 'Заказано у поставщика',
             'in_transit' => 'В пути',
-            'arrived' => 'Прибыло',
+            'arrived' => 'На складе',
             'cancelled' => 'Отменено',
         ];
     }
 
     public function mount(): void
     {
+        abort_if(Auth::user()?->isMechanic(), 403);
+
         $this->user_id = Auth::id();
         $this->purchased_at = now()->format('Y-m-d\TH:i');
         $this->itemLines = [$this->emptyItemLine()];
@@ -103,6 +105,12 @@ new class extends Component
 
         if (preg_match('/^itemLines\.(\d+)\.part_id$/', $property, $matches)) {
             $this->fillLinePrice((int) $matches[1]);
+
+            return;
+        }
+
+        if (preg_match('/^itemLines\.(\d+)\.quantity$/', $property, $matches)) {
+            $this->fillLinePrice((int) $matches[1]);
         }
     }
 
@@ -120,7 +128,8 @@ new class extends Component
             return;
         }
 
-        $price = SupplierPartPrice::priceFor((int) $this->supplier_id, (int) $partId);
+        $quantity = (int) ($this->itemLines[$index]['quantity'] ?? 1);
+        $price = SupplierPartPrice::bestPriceFor((int) $this->supplier_id, (int) $partId, $quantity);
         $this->itemLines[$index]['purchase_price'] = $price !== null ? (string) $price : '';
     }
 
@@ -174,23 +183,18 @@ new class extends Component
                     ->orderBy('name')
                     ->get()
                 : collect(),
-            'storageLocations' => StorageLocation::with('room')->orderBy('id')->get(),
+            'supplierOffers' => $this->supplier_id
+                ? SupplierPartPrice::where('supplier_id', $this->supplier_id)->get()->keyBy('part_id')
+                : collect(),
+            'storageLocations' => StorageLocation::with('room.branch')->orderBy('id')->get(),
             'statuses' => self::purchaseStatuses(),
         ];
     }
 
     public function updatedStatus(string $value): void
     {
-        if ($value !== 'arrived' || ! $this->purchase_id) {
-            return;
-        }
-
-        $purchase = Purchase::with('items')->find($this->purchase_id);
-        if (! $purchase || $purchase->inventory_applied_at) {
-            return;
-        }
-
-        $this->applyArrivedInventory($purchase);
+        // Приём на склад выполняется только после сохранения закупки,
+        // чтобы смена статуса в форме не меняла остатки до подтверждения.
     }
 
     protected function applyArrivedInventory(Purchase $purchase): void
@@ -283,8 +287,31 @@ new class extends Component
                 continue;
             }
 
-            if ($line['purchase_price'] === '' || ! SupplierPartPrice::priceFor((int) $this->supplier_id, (int) $line['part_id'])) {
+            $offer = SupplierPartPrice::query()
+                ->where('supplier_id', $this->supplier_id)
+                ->where('part_id', $line['part_id'])
+                ->first();
+
+            if (! $offer) {
                 $this->addError('itemLines.'.$index.'.part_id', 'Запчасть отсутствует в прайс-листе выбранного поставщика.');
+
+                return;
+            }
+
+            if ($line['purchase_price'] === '') {
+                $this->addError('itemLines.'.$index.'.purchase_price', 'Укажите количество, чтобы рассчитать цену.');
+
+                return;
+            }
+
+            if ((int) $line['quantity'] < (int) $offer->min_quantity) {
+                $this->addError('itemLines.'.$index.'.quantity', 'Минимальный заказ у этого поставщика — '.$offer->min_quantity.' шт.');
+
+                return;
+            }
+
+            if ((int) $line['quantity'] > (int) $offer->max_quantity) {
+                $this->addError('itemLines.'.$index.'.quantity', 'У этого поставщика можно заказать не больше '.$offer->max_quantity.' шт.');
 
                 return;
             }
@@ -300,6 +327,11 @@ new class extends Component
         $wasArrivedInDb = false;
         if ($this->purchase_id) {
             $wasArrivedInDb = (bool) Purchase::whereKey($this->purchase_id)->value('inventory_applied_at');
+        }
+
+        if ($wasArrivedInDb) {
+            $this->addError('status', 'Закупка уже принята на склад: остатки обновлены, повторное изменение запрещено.');
+            return;
         }
 
         $purchase = Purchase::updateOrCreate(
@@ -450,7 +482,7 @@ new class extends Component
                                         <th class="p-2 border">Запчасть</th>
                                         <th class="p-2 border">Ячейка склада</th>
                                         <th class="p-2 border">Кол-во</th>
-                                        <th class="p-2 border">Цена закупки</th>
+                                        <th class="p-2 border">Цена за штуку</th>
                                         <th class="p-2 border"></th>
                                     </tr>
                                 </thead>
@@ -470,7 +502,7 @@ new class extends Component
                                                 <select wire:model="itemLines.{{ $idx }}.storage_location_id" class="w-full rounded-md border-gray-300 shadow-sm min-w-[160px]">
                                                     <option value="">По умолчанию</option>
                                                     @foreach($storageLocations as $loc)
-                                                        <option value="{{ $loc->id }}">{{ $loc->room?->name }} — {{ $loc->name }}</option>
+                                                        <option value="{{ $loc->id }}">{{ $loc->room?->branch?->name }} · {{ $loc->room?->name }} · {{ $loc->name }}</option>
                                                     @endforeach
                                                 </select>
                                             </td>
@@ -481,10 +513,15 @@ new class extends Component
                                             <td class="p-2 border align-top w-32">
                                                 @if($line['purchase_price'] !== '')
                                                     <span class="font-semibold text-gray-800">{{ number_format((float) $line['purchase_price'], 2, '.', ' ') }} ₽</span>
+                                                    @php $offer = $supplierOffers[$line['part_id']] ?? null; @endphp
+                                                    @if($offer)
+                                                        <div class="text-[11px] text-gray-400">мин. {{ $offer->min_quantity }} / макс. {{ $offer->max_quantity }} шт.</div>
+                                                    @endif
                                                 @else
                                                     <span class="text-xs text-red-500">Нет в прайсе</span>
                                                 @endif
                                                 <x-input-error :messages="$errors->get('itemLines.'.$idx.'.purchase_price')" class="mt-1" />
+                                                <x-input-error :messages="$errors->get('itemLines.'.$idx.'.quantity')" class="mt-1" />
                                             </td>
                                             <td class="p-2 border align-top">
                                                 <button type="button" wire:click="removeItemLine({{ $idx }})" class="text-red-600 text-xs">Удалить</button>

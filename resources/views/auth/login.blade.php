@@ -1,4 +1,9 @@
 <x-guest-layout>
+    <div class="mb-8">
+        <h1 class="text-3xl font-extrabold tracking-tight text-stone-900">С возвращением</h1>
+        <p class="mt-2 text-sm text-stone-500">Войдите в личный кабинет АвтоМастер.</p>
+    </div>
+
     <!-- Session Status -->
     <x-auth-session-status class="mb-4" :status="session('status')" />
 
@@ -27,8 +32,8 @@
         <!-- Remember Me -->
         <div class="block mt-4">
             <label for="remember_me" class="inline-flex items-center">
-                <input id="remember_me" type="checkbox" class="rounded border-gray-300 text-indigo-600 shadow-sm focus:ring-indigo-500" name="remember">
-                <span class="ms-2 text-sm text-gray-600">Запомнить меня</span>
+                <input id="remember_me" type="checkbox" class="rounded border-stone-300 text-teal-600 shadow-sm focus:ring-teal-500" name="remember">
+                <span class="ms-2 text-sm text-stone-600">Запомнить меня</span>
             </label>
         </div>
 

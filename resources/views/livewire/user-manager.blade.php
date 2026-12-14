@@ -13,6 +13,9 @@ new class extends Component
     use WithPagination;
 
     public string $search = '';
+    public string $filterRole = '';
+    public string $filterStaffRole = '';
+    public string $filterBranch = '';
 
     public ?int $user_id = null;
     public bool $isEditMode = false;
@@ -29,6 +32,8 @@ new class extends Component
     public string $balance = '0';
     public string $password = '';
     public string $role = 'client';
+    public string $staff_role = '';
+    public ?int $branch_id = null;
 
     protected function rules(): array
     {
@@ -44,6 +49,8 @@ new class extends Component
             'discount' => 'nullable|numeric|min:0|max:100',
             'balance' => 'nullable|numeric|min:0',
             'role' => 'required|in:admin,employee,client',
+            'staff_role' => 'nullable|in:manager,mechanic',
+            'branch_id' => 'nullable|exists:branches,id',
             'password' => ($this->isEditMode ? 'nullable' : 'required').'|string|min:6',
         ];
     }
@@ -53,10 +60,24 @@ new class extends Component
         $this->resetPage();
     }
 
+    public function updated(string $property): void
+    {
+        if (str_starts_with($property, 'filter')) {
+            $this->resetPage();
+        }
+    }
+
+    public function resetFilters(): void
+    {
+        $this->reset(['filterRole', 'filterStaffRole', 'filterBranch']);
+        $this->resetPage();
+    }
+
     public function with(): array
     {
         return [
             'users' => User::query()
+                ->with(['roles', 'branch'])
                 ->when($this->search !== '', function ($q) {
                     $q->where(function ($q2) {
                         $q2->where('name', 'like', "%{$this->search}%")
@@ -64,9 +85,14 @@ new class extends Component
                             ->orWhere('email', 'like', "%{$this->search}%");
                     });
                 })
+                ->when($this->filterRole !== '', fn ($q) => $q->whereHas('roles', fn ($r) => $r->where('name', $this->filterRole)))
+                ->when($this->filterStaffRole !== '', fn ($q) => $q->where('staff_role', $this->filterStaffRole))
+                ->when($this->filterBranch !== '', fn ($q) => $q->where('branch_id', $this->filterBranch))
                 ->latest()
                 ->paginate(12),
             'roles' => ['admin' => 'Администратор', 'employee' => 'Сотрудник', 'client' => 'Клиент'],
+            'branches' => \App\Models\Branch::orderBy('name')->get(),
+            'staffRoles' => ['manager' => 'Менеджер', 'mechanic' => 'Механик'],
         ];
     }
 
@@ -84,6 +110,8 @@ new class extends Component
             'position' => $this->position ?: null,
             'salary' => $this->salary === '' ? null : $this->salary,
             'discount' => $this->discount === '' ? 0 : $this->discount,
+            'staff_role' => $this->role === 'employee' ? ($this->staff_role ?: null) : null,
+            'branch_id' => $this->role === 'employee' ? $this->branch_id : null,
         ];
 
         if ($this->password !== '') {
@@ -92,6 +120,10 @@ new class extends Component
 
         $user = User::updateOrCreate(['id' => $this->user_id], $data);
         $user->syncRoles([$this->role]);
+
+        if ($this->role === 'client') {
+            $user->syncWalletBalance((float) ($this->balance ?: 0));
+        }
 
         $this->resetForm();
         session()->flash('message', 'Пользователь сохранён.');
@@ -112,6 +144,8 @@ new class extends Component
         $this->discount = (string) $u->discount;
         $this->balance = $u->hasRole('client') ? (string) $u->getBalance() : '0';
         $this->role = $u->roles->first()?->name ?? 'client';
+        $this->staff_role = (string) ($u->staff_role ?? '');
+        $this->branch_id = $u->branch_id;
         $this->password = '';
         $this->isEditMode = true;
         $this->resetValidation();
@@ -139,7 +173,7 @@ new class extends Component
     {
         $this->reset([
             'user_id', 'isEditMode', 'surname', 'name', 'patronymic', 'email', 'phone',
-            'address', 'position', 'salary', 'discount', 'balance', 'password', 'role',
+            'address', 'position', 'salary', 'discount', 'balance', 'password', 'role', 'staff_role', 'branch_id',
         ]);
         $this->discount = '0';
         $this->balance = '0';
@@ -188,13 +222,35 @@ new class extends Component
                     </div>
                     <div>
                         <x-input-label value="Роль *" />
-                        <select wire:model.live="role" class="w-full mt-1 rounded-md border-gray-300 shadow-sm">
+                        <select wire:model.live="role" class="field mt-1">
                             @foreach($roles as $key => $label)
                                 <option value="{{ $key }}">{{ $label }}</option>
                             @endforeach
                         </select>
                         <x-input-error :messages="$errors->get('role')" class="mt-1" />
                     </div>
+                    @if($role === 'employee')
+                        <div>
+                            <x-input-label value="Должность сотрудника" />
+                            <select wire:model="staff_role" class="field mt-1">
+                                <option value="">— не указана —</option>
+                                @foreach($staffRoles as $key => $label)
+                                    <option value="{{ $key }}">{{ $label }}</option>
+                                @endforeach
+                            </select>
+                            <x-input-error :messages="$errors->get('staff_role')" class="mt-1" />
+                        </div>
+                        <div>
+                            <x-input-label value="Филиал" />
+                            <select wire:model="branch_id" class="field mt-1">
+                                <option value="">— не назначен —</option>
+                                @foreach($branches as $branch)
+                                    <option value="{{ $branch->id }}">{{ $branch->name }}</option>
+                                @endforeach
+                            </select>
+                            <x-input-error :messages="$errors->get('branch_id')" class="mt-1" />
+                        </div>
+                    @endif
                     <div>
                         <x-input-label value="Должность" />
                         <x-text-input wire:model.live="position" class="w-full mt-1" placeholder="менеджер, механик..." />
@@ -207,10 +263,13 @@ new class extends Component
                         <x-input-label value="Скидка, %" />
                         <x-text-input wire:model.live="discount" type="number" step="0.01" class="w-full mt-1" />
                     </div>
-                    <div>
-                        <x-input-label value="Баланс кошелька, ₽" />
-                        <x-text-input wire:model.live="balance" type="number" step="0.01" class="w-full mt-1" />
-                    </div>
+                    @if($role === 'client')
+                        <div>
+                            <x-input-label value="Баланс кошелька, ₽" />
+                            <x-text-input wire:model.live="balance" type="number" step="0.01" class="w-full mt-1" />
+                            <p class="mt-1 text-xs text-gray-400">Кошелёк есть только у клиентов.</p>
+                        </div>
+                    @endif
                     <div class="md:col-span-2">
                         <x-input-label value="Адрес" />
                         <x-text-input wire:model.live="address" class="w-full mt-1" />
@@ -229,7 +288,30 @@ new class extends Component
                 </div>
             </div>
 
-            <x-text-input wire:model.live.debounce.300ms="search" placeholder="Поиск по ФИО или email..." class="w-full mb-4" />
+            <div class="mb-4 flex flex-wrap items-end gap-2">
+                <div class="min-w-[220px] flex-1">
+                    <x-text-input wire:model.live.debounce.300ms="search" placeholder="Поиск по ФИО или email..." class="w-full" />
+                </div>
+                <select wire:model.live="filterRole" class="field w-auto">
+                    <option value="">Все роли</option>
+                    @foreach($roles as $key => $label)
+                        <option value="{{ $key }}">{{ $label }}</option>
+                    @endforeach
+                </select>
+                <select wire:model.live="filterStaffRole" class="field w-auto">
+                    <option value="">Все должности</option>
+                    @foreach($staffRoles as $key => $label)
+                        <option value="{{ $key }}">{{ $label }}</option>
+                    @endforeach
+                </select>
+                <select wire:model.live="filterBranch" class="field w-auto">
+                    <option value="">Все филиалы</option>
+                    @foreach($branches as $branch)
+                        <option value="{{ $branch->id }}">{{ $branch->name }}</option>
+                    @endforeach
+                </select>
+                <x-secondary-button wire:click="resetFilters">Сбросить</x-secondary-button>
+            </div>
 
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-sm">
@@ -239,6 +321,7 @@ new class extends Component
                             <th class="p-2 border">Email</th>
                             <th class="p-2 border">Роль</th>
                             <th class="p-2 border">Должность</th>
+                            <th class="p-2 border">Филиал</th>
                             <th class="p-2 border">Скидка</th>
                             <th class="p-2 border">Баланс</th>
                             <th class="p-2 border">Действия</th>
@@ -249,10 +332,11 @@ new class extends Component
                             <tr>
                                 <td class="p-2 border">{{ $u->full_name }}</td>
                                 <td class="p-2 border">{{ $u->email }}</td>
-                                <td class="p-2 border">{{ $roles[$u->roles->first()?->name ?? ''] ?? '—' }}</td>
+                                <td class="p-2 border">{{ $roles[$u->roles->first()?->name ?? ''] ?? '—' }} @if($u->staff_role)<span class="text-xs text-gray-400">· {{ $staffRoles[$u->staff_role] ?? $u->staff_role }}</span>@endif</td>
                                 <td class="p-2 border">{{ $u->position ?? '—' }}</td>
+                                <td class="p-2 border">{{ $u->branch?->name ?? '—' }}</td>
                                 <td class="p-2 border">{{ $u->discount }}%</td>
-                                <td class="p-2 border">{{ $u->hasRole('client') ? number_format($u->getBalance(), 2, '.', ' ') : '—' }} ₽</td>
+                                <td class="p-2 border">{{ $u->hasRole('client') ? number_format($u->getBalance(), 2, '.', ' ') : '—' }} @if($u->hasRole('client'))₽@endif</td>
                                 <td class="p-2 border whitespace-nowrap">
                                     <button type="button" wire:click="edit({{ $u->id }})" class="text-indigo-600">Ред.</button>
                                     <button type="button" wire:click="askDelete({{ $u->id }}, @js($u->full_name))" class="text-red-600 ml-2">Удалить</button>

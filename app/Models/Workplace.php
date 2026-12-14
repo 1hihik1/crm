@@ -10,4 +10,9 @@ class Workplace extends Model
 
     public function room() { return $this->belongsTo(Room::class); }
     public function orders() { return $this->hasMany(Order::class); }
+
+    public function getBranchAttribute(): ?Branch
+    {
+        return $this->room?->branch;
+    }
 }

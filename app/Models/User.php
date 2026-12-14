@@ -17,9 +17,12 @@ class User extends Authenticatable implements Wallet, WalletFloat
     /** @use HasFactory<\Database\Factories\UserFactory> */
     use HasFactory, HasRoles, HasWalletFloat, Notifiable;
 
-    const ROLE_ADMIN = 'аdmin';
+    const ROLE_ADMIN = 'admin';
     const ROLE_EMPLOYEE = 'employee';
     const ROLE_CLIENT = 'client';
+
+    const STAFF_MANAGER = 'manager';
+    const STAFF_MECHANIC = 'mechanic';
 
     /**
      * @var list<string>
@@ -27,6 +30,7 @@ class User extends Authenticatable implements Wallet, WalletFloat
     protected $fillable = [
         'surname', 'name', 'patronymic', 'phone', 'email',
         'address', 'discount', 'position', 'salary', 'password',
+        'branch_id', 'staff_role',
     ];
 
     /**
@@ -117,12 +121,48 @@ class User extends Authenticatable implements Wallet, WalletFloat
 
     public function isManager(): bool
     {
-        return $this->isEmployee() && str_contains(mb_strtolower((string) $this->position), 'менедж');
+        return $this->isEmployee() && (
+            $this->staff_role === self::STAFF_MANAGER
+            || str_contains(mb_strtolower((string) $this->position), 'менедж')
+        );
     }
 
     public function isMechanic(): bool
     {
-        return $this->isEmployee() && str_contains(mb_strtolower((string) $this->position), 'механ');
+        return $this->isEmployee() && (
+            $this->staff_role === self::STAFF_MECHANIC
+            || str_contains(mb_strtolower((string) $this->position), 'механ')
+        );
+    }
+
+    public function branch()
+    {
+        return $this->belongsTo(Branch::class);
+    }
+
+    public function mechanicServices()
+    {
+        return $this->belongsToMany(Service::class, 'mechanic_service')->withTimestamps();
+    }
+
+    public function recommendations()
+    {
+        return $this->hasMany(Recommendation::class);
+    }
+
+    public function promoCodeAssignments()
+    {
+        return $this->belongsToMany(PromoCode::class, 'promo_code_user')
+            ->withPivot(['assigned_at', 'used_at', 'order_id'])
+            ->withTimestamps();
+    }
+
+    public function availablePromoCodes()
+    {
+        return $this->promoCodeAssignments()
+            ->wherePivotNull('used_at')
+            ->where('is_active', true)
+            ->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', now()));
     }
 
     public function payments()

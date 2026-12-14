@@ -18,8 +18,12 @@ class RegistrationTest extends TestCase
 
     public function test_new_users_can_register(): void
     {
+        $this->seed(\Database\Seeders\RoleSeeder::class);
+
         $response = $this->post('/register', [
+            'surname' => 'Тестов',
             'name' => 'Test User',
+            'phone' => '+7 900 000-00-00',
             'email' => 'test@example.com',
             'password' => 'password',
             'password_confirmation' => 'password',

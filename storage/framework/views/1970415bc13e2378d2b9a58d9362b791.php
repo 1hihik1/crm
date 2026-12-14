@@ -28,7 +28,7 @@ foreach ($attributes->all() as $__key => $__value) {
 
 unset($__defined_vars, $__key, $__value); ?>
 
-<label <?php echo e($attributes->merge(['class' => 'block font-medium text-sm text-gray-700'])); ?>>
+<label <?php echo e($attributes->merge(['class' => 'mb-1 block text-[13px] font-semibold text-stone-700'])); ?>>
     <?php echo e($value ?? $slot); ?>
 
 </label>

@@ -1,4 +1,9 @@
 <x-guest-layout>
+    <div class="mb-8">
+        <h1 class="text-3xl font-extrabold tracking-tight text-stone-900">Создать аккаунт</h1>
+        <p class="mt-2 text-sm text-stone-500">Зарегистрируйтесь как клиент: добавляйте автомобили и записывайтесь онлайн.</p>
+    </div>
+
     <form method="POST" action="{{ route('register') }}">
         @csrf
 

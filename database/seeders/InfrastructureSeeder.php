@@ -2,36 +2,67 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
+use App\Models\Branch;
+use App\Models\Room;
+use App\Models\StorageLocation;
+use App\Models\Supplier;
+use App\Models\Workplace;
 use Illuminate\Database\Seeder;
 
 class InfrastructureSeeder extends Seeder
 {
-    /**
-     * Run the database seeds.
-     */
     public function run(): void
     {
-        // 1. Помещения
-        $warehouse = \App\Models\Room::create(['name' => 'Склад запчастей', 'address' => 'Бокс 0']);
-        $workshop = \App\Models\Room::create(['name' => 'Основной цех', 'address' => 'Бокс 1-3']);
-        \App\Models\Room::create(['name' => 'Офис', 'address' => 'Вход А']);
+        $branches = Branch::orderBy('id')->get();
 
-        // Ячейка склада по умолчанию (остатки из закупок)
-        \App\Models\StorageLocation::create([
-            'room_id' => $warehouse->id,
-            'name' => 'Зона приёмки',
-            'rack' => 'A',
-            'shelf' => '1',
+        foreach ($branches as $index => $branch) {
+            $warehouse = $this->roomFor($branch, 'Склад запчастей', 'Зона хранения');
+            $workshop = $this->roomFor($branch, 'Основной цех', 'Ремонтная зона');
+            $this->roomFor($branch, 'Офис', 'Приём клиентов');
+
+            StorageLocation::firstOrCreate(
+                ['room_id' => $warehouse->id, 'name' => 'Основная зона'],
+                ['rack' => 'A', 'shelf' => '1', 'cell' => '1']
+            );
+
+            $boxes = $index === 2 ? ['Бокс №1', 'Бокс №2'] : ['Бокс №1', 'Бокс №2', 'Бокс №3'];
+            foreach ($boxes as $box) {
+                Workplace::firstOrCreate(['room_id' => $workshop->id, 'name' => $box]);
+            }
+        }
+
+        $suppliers = [
+            ['name' => 'ООО «АвтоДеталь»', 'address' => 'г. Саратов, ул. Московская, 88', 'phone' => '+7 (8452) 000-00-01'],
+            ['name' => 'ИП Иванов', 'address' => 'г. Энгельс, ул. Тельмана, 12', 'phone' => '+7 (8453) 000-00-02'],
+            ['name' => 'ООО «Запчасти Поволжья»', 'address' => 'г. Саратов, пр-т 50 лет Октября, 110', 'phone' => '+7 (8452) 111-22-33'],
+            ['name' => 'ООО «Титан-Авто»', 'address' => 'г. Саратов, ул. Астраханская, 43', 'phone' => '+7 (8452) 444-55-66'],
+            ['name' => 'ООО «ЕвроКомплект»', 'address' => 'г. Саратов, ул. Большая Горная, 27', 'phone' => '+7 (8452) 777-88-99'],
+        ];
+
+        foreach ($suppliers as $supplier) {
+            Supplier::updateOrCreate(['name' => $supplier['name']], $supplier);
+        }
+    }
+
+    protected function roomFor(Branch $branch, string $name, string $purpose): Room
+    {
+        $room = Room::where('name', $name)->where('branch_id', $branch->id)->first();
+
+        if ($room) {
+            return $room;
+        }
+
+        $orphan = Room::where('name', $name)->whereNull('branch_id')->first();
+        if ($orphan) {
+            $orphan->update(['branch_id' => $branch->id]);
+            return $orphan;
+        }
+
+        return Room::create([
+            'branch_id' => $branch->id,
+            'name' => $name,
+            'address' => $branch->address,
+            'purpose' => $purpose,
         ]);
-
-        // 2. Рабочие места (Боксы)
-        \App\Models\Workplace::create(['room_id' => $workshop->id, 'name' => 'Бокс №1']);
-        \App\Models\Workplace::create(['room_id' => $workshop->id, 'name' => 'Бокс №2']);
-        \App\Models\Workplace::create(['room_id' => $workshop->id, 'name' => 'Бокс №3']);
-
-        // Поставщики для закупок
-        \App\Models\Supplier::create(['name' => 'ООО «АвтоДеталь»', 'address' => 'г. Москва', 'phone' => '+7 (495) 000-00-01']);
-        \App\Models\Supplier::create(['name' => 'ИП Иванов', 'address' => 'г. Санкт-Петербург', 'phone' => '+7 (812) 000-00-02']);
     }
 }

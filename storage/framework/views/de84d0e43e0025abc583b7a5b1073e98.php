@@ -10,6 +10,11 @@
 <?php $component->withAttributes([]); ?>
 <?php \Livewire\Features\SupportCompiledWireKeys\SupportCompiledWireKeys::processComponentKey($component); ?>
 
+    <div class="mb-8">
+        <h1 class="text-3xl font-extrabold tracking-tight text-stone-900">С возвращением</h1>
+        <p class="mt-2 text-sm text-stone-500">Войдите в личный кабинет АвтоМастер.</p>
+    </div>
+
     <!-- Session Status -->
     <?php if (isset($component)) { $__componentOriginal7c1bf3a9346f208f66ee83b06b607fb5 = $component; } ?>
 <?php if (isset($attributes)) { $__attributesOriginal7c1bf3a9346f208f66ee83b06b607fb5 = $attributes; } ?>
@@ -182,8 +187,8 @@
         <!-- Remember Me -->
         <div class="block mt-4">
             <label for="remember_me" class="inline-flex items-center">
-                <input id="remember_me" type="checkbox" class="rounded border-gray-300 text-indigo-600 shadow-sm focus:ring-indigo-500" name="remember">
-                <span class="ms-2 text-sm text-gray-600">Запомнить меня</span>
+                <input id="remember_me" type="checkbox" class="rounded border-stone-300 text-teal-600 shadow-sm focus:ring-teal-500" name="remember">
+                <span class="ms-2 text-sm text-stone-600">Запомнить меня</span>
             </label>
         </div>
 

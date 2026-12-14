@@ -1,47 +1,63 @@
 <?php
 
-use App\Models\Part;
 use App\Livewire\Concerns\ScrollsToCrudForm;
 use App\Livewire\Concerns\WithDeleteConfirmation;
-use Illuminate\Support\Facades\Storage;
+use App\Models\CarModel;
+use App\Models\Part;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Volt\Component;
 use Livewire\WithFileUploads;
 use Livewire\WithPagination;
 
 new class extends Component
 {
+    use ScrollsToCrudForm;
+    use WithDeleteConfirmation;
+    use WithFileUploads;
+    use WithPagination;
+
     public function canManage(): bool
     {
         $user = Auth::user();
 
         return $user && ($user->isAdmin() || $user->isManager());
     }
-    use ScrollsToCrudForm;
-    use WithDeleteConfirmation;
-    use WithFileUploads;
-    use WithPagination;
 
     public string $search = '';
+    public string $tab = 'list';
     public string $name = '';
+    public string $manufacturer = '';
+    public string $category = '';
+    public string $description = '';
     public string $retail_price = '';
+    public string $characteristicsJson = '';
+    public array $compatibleModelIds = [];
     public ?int $part_id = null;
     public bool $isEditMode = false;
+    public ?string $existingImagePath = null;
 
     public $photo = null;
-
-    /** @var array<int, array{key: string, val: string}> */
-    public array $characteristicRows = [];
 
     protected function rules(): array
     {
         return [
             'name' => 'required|string|max:255',
+            'manufacturer' => 'nullable|string|max:255',
+            'category' => 'nullable|string|max:255',
+            'description' => 'nullable|string|max:5000',
             'retail_price' => 'required|numeric|min:0',
             'photo' => 'nullable|image|max:5120',
-            'characteristicRows' => 'array',
-            'characteristicRows.*.key' => 'nullable|string|max:255',
-            'characteristicRows.*.val' => 'nullable|string|max:2000',
+            'characteristicsJson' => 'nullable|json',
+            'compatibleModelIds' => 'array',
+            'compatibleModelIds.*' => 'exists:car_models,id',
+        ];
+    }
+
+    protected function messages(): array
+    {
+        return [
+            'characteristicsJson.json' => 'Характеристики должны быть корректным JSON-объектом.',
         ];
     }
 
@@ -50,62 +66,33 @@ new class extends Component
         $this->resetPage();
     }
 
-    public function addCharacteristicRow(): void
+    public function createNew(): void
     {
-        $this->characteristicRows[] = ['key' => '', 'val' => ''];
+        $this->cancel();
+        $this->tab = 'form';
     }
 
-    public function removeCharacteristicRow(int $index): void
+    protected function characteristicsFromJson(): ?array
     {
-        unset($this->characteristicRows[$index]);
-        $this->characteristicRows = array_values($this->characteristicRows);
-        if ($this->characteristicRows === []) {
-            $this->characteristicRows[] = ['key' => '', 'val' => ''];
-        }
-    }
-
-    protected function characteristicsFromRows(): ?array
-    {
-        $out = [];
-        foreach ($this->characteristicRows as $row) {
-            $k = trim($row['key'] ?? '');
-            if ($k === '') {
-                continue;
-            }
-            $out[$k] = trim($row['val'] ?? '');
+        $raw = trim($this->characteristicsJson);
+        if ($raw === '') {
+            return null;
         }
 
-        return $out === [] ? null : $out;
-    }
+        $decoded = json_decode($raw, true);
 
-    protected function loadCharacteristicRows(?array $characteristics): void
-    {
-        $this->characteristicRows = [];
-        if (! is_array($characteristics) || $characteristics === []) {
-            $this->characteristicRows[] = ['key' => '', 'val' => ''];
-
-            return;
-        }
-        foreach ($characteristics as $k => $v) {
-            if (! is_string($k)) {
-                continue;
-            }
-            $this->characteristicRows[] = [
-                'key' => $k,
-                'val' => is_scalar($v) ? (string) $v : json_encode($v, JSON_UNESCAPED_UNICODE),
-            ];
-        }
-        if ($this->characteristicRows === []) {
-            $this->characteristicRows[] = ['key' => '', 'val' => ''];
-        }
+        return is_array($decoded) ? $decoded : null;
     }
 
     public function with(): array
     {
         return [
-            'parts' => Part::where('name', 'like', "%{$this->search}%")
+            'parts' => Part::withCount('compatibleModels')
+                ->withSum('stock as stock_qty', 'quantity')
+                ->where('name', 'like', "%{$this->search}%")
                 ->latest()
                 ->paginate(10),
+            'carModels' => CarModel::orderBy('brand')->orderBy('model')->get()->groupBy('brand'),
         ];
     }
 
@@ -119,37 +106,45 @@ new class extends Component
 
         $data = [
             'name' => $this->name,
+            'manufacturer' => $this->manufacturer ?: null,
+            'category' => $this->category ?: null,
+            'description' => $this->description ?: null,
             'retail_price' => $this->retail_price,
-            'characteristics' => $this->characteristicsFromRows(),
+            'characteristics' => $this->characteristicsFromJson(),
         ];
 
         if ($this->photo) {
             $path = $this->photo->store('parts', 'public');
-            $existing = $this->part_id ? Part::find($this->part_id) : null;
-            if ($existing?->image_path) {
-                Storage::disk('public')->delete($existing->image_path);
+            if ($this->existingImagePath) {
+                Storage::disk('public')->delete($this->existingImagePath);
             }
             $data['image_path'] = $path;
         }
 
-        Part::updateOrCreate(['id' => $this->part_id], $data);
+        $part = Part::updateOrCreate(['id' => $this->part_id], $data);
+        $part->compatibleModels()->sync($this->compatibleModelIds);
 
-        $this->photo = null;
-        $this->reset(['name', 'retail_price', 'part_id', 'isEditMode', 'characteristicRows']);
-        $this->characteristicRows[] = ['key' => '', 'val' => ''];
+        $this->cancel();
         session()->flash('message', 'Запчасть успешно сохранена.');
     }
-
     public function edit(int $id): void
     {
-        $part = Part::findOrFail($id);
+        $part = Part::with('compatibleModels')->findOrFail($id);
         $this->part_id = $id;
         $this->name = $part->name;
+        $this->manufacturer = (string) ($part->manufacturer ?? '');
+        $this->category = (string) ($part->category ?? '');
+        $this->description = (string) ($part->description ?? '');
         $this->retail_price = (string) $part->retail_price;
-        $this->loadCharacteristicRows($part->characteristics);
+        $this->characteristicsJson = $part->characteristics
+            ? json_encode($part->characteristics, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
+            : '';
+        $this->compatibleModelIds = $part->compatibleModels->pluck('id')->all();
+        $this->existingImagePath = $part->image_path;
         $this->photo = null;
         $this->isEditMode = true;
         $this->resetValidation();
+        $this->tab = 'form';
         $this->scrollToCrudForm();
     }
 
@@ -170,120 +165,178 @@ new class extends Component
     public function cancel(): void
     {
         $this->photo = null;
-        $this->reset(['name', 'retail_price', 'part_id', 'isEditMode', 'characteristicRows']);
-        $this->characteristicRows[] = ['key' => '', 'val' => ''];
+        $this->existingImagePath = null;
+        $this->tab = 'list';
+        $this->reset(['name', 'manufacturer', 'category', 'description', 'retail_price', 'characteristicsJson', 'compatibleModelIds', 'part_id', 'isEditMode']);
+        $this->resetValidation();
     }
 }; ?>
 
-<div class="py-12">
-    <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
-        <div class="bg-white p-6 shadow sm:rounded-lg">
+<div>
+    <div class="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+            <div class="text-[11px] font-bold uppercase tracking-[0.18em] text-teal-700">Каталог</div>
+            <h1 class="mt-1 text-2xl font-extrabold text-stone-900 sm:text-3xl">Запчасти</h1>
+            <p class="mt-1 muted">Склад, совместимость с автомобилями, характеристики и закупочные цены поставщиков.</p>
+        </div>
+        <span class="chip">Всего позиций: {{ $parts->total() }}</span>
+    </div>
 
-            @if (session()->has('message'))
-                <div class="mb-4 text-green-600 font-medium">
-                    {{ session('message') }}
-                </div>
+    @if (session()->has('message'))
+        <div class="mb-5 alert-success">{{ session('message') }}</div>
+    @endif
+
+    @include('livewire.partials.delete-modal')
+
+    <div class="mb-5 flex w-fit flex-wrap gap-1.5 rounded-2xl border border-stone-200 bg-white p-1.5">
+        <button type="button" wire:click="$set('tab', 'list')"
+                class="rounded-xl px-4 py-2 text-sm font-semibold transition {{ $tab === 'list' ? 'bg-teal-700 text-white shadow-sm' : 'text-stone-500 hover:bg-stone-100' }}">
+            Список запчастей <span class="ml-1 text-xs opacity-70">{{ $parts->total() }}</span>
+        </button>
+        @if($this->canManage())
+            <button type="button" wire:click="createNew"
+                    class="rounded-xl px-4 py-2 text-sm font-semibold transition {{ $tab === 'form' ? 'bg-teal-700 text-white shadow-sm' : 'text-stone-500 hover:bg-stone-100' }}">
+                {{ $isEditMode ? 'Редактирование' : 'Добавить запчасть' }}
+            </button>
+        @endif
+    </div>
+
+    @if ($tab === 'form' && $this->canManage())
+        <div id="crud-form" wire:key="part-form-{{ $isEditMode ? 'edit-'.$part_id : 'new' }}" class="card card-pad mb-6 ring-2 {{ $isEditMode ? 'ring-teal-200' : 'ring-transparent' }}">
+            <h3 class="section-title">{{ $isEditMode ? 'Изменить запчасть' : 'Новая запчасть' }}</h3>
+            @if($isEditMode)
+                <p class="mt-1 text-sm text-teal-700">Редактирование #{{ $part_id }}</p>
             @endif
 
-            @include('livewire.partials.delete-modal')
+            <div class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                    <label class="label">Название *</label>
+                    <input wire:model="name" class="field">
+                    @error('name')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+                </div>
+                <div>
+                    <label class="label">Цена в сервисе, ₽ *</label>
+                    <input type="number" step="0.01" wire:model="retail_price" class="field">
+                    @error('retail_price')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+                </div>
+                <div>
+                    <label class="label">Производитель</label>
+                    <input wire:model="manufacturer" class="field" placeholder="Bosch, Mann, NGK...">
+                </div>
+                <div>
+                    <label class="label">Категория</label>
+                    <input wire:model="category" class="field" placeholder="Фильтры, Тормоза, Шины...">
+                </div>
+                <div class="md:col-span-2">
+                    <label class="label">Описание</label>
+                    <textarea wire:model="description" rows="2" class="field" placeholder="Короткое описание для карточки запчасти"></textarea>
+                    @error('description')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+                </div>
 
-            @if ($this->canManage())
-            <div id="crud-form" wire:key="part-form-{{ $isEditMode ? 'edit-'.$part_id : 'new' }}" class="mb-8 p-4 bg-gray-50 rounded border ring-2 {{ $isEditMode ? 'ring-indigo-200' : 'ring-transparent' }}">
-                <h3 class="text-lg font-semibold mb-4">{{ $isEditMode ? 'Изменить запчасть' : 'Новая запчасть' }}</h3>
-                @if($isEditMode)
-                    <p class="text-sm text-indigo-600 mb-3">Редактирование #{{ $part_id }} — поля заполнены текущими значениями</p>
-                @endif
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                        <x-input-label value="Название" />
-                        <x-text-input wire:model.live="name" class="w-full mt-1" />
-                        <x-input-error :messages="$errors->get('name')" class="mt-1" />
-                    </div>
-                    <div>
-                        <x-input-label value="Цена" />
-                        <x-text-input wire:model.live="retail_price" type="number" step="0.01" class="w-full mt-1" />
-                        <x-input-error :messages="$errors->get('retail_price')" class="mt-1" />
-                    </div>
-                    <div class="md:col-span-2">
-                        <x-input-label value="Фото" />
-                        <input type="file" wire:model="photo" accept="image/*" class="mt-1 block w-full text-sm text-gray-600" />
-                        <div wire:loading wire:target="photo" class="text-sm text-gray-500 mt-1">Загрузка…</div>
-                        <x-input-error :messages="$errors->get('photo')" class="mt-1" />
-                        @if ($photo)
-                            <p class="text-xs text-gray-500 mt-1">Предпросмотр: {{ $photo->getClientOriginalName() }}</p>
-                        @endif
-                    </div>
-                    <div class="md:col-span-2">
-                        <div class="flex justify-between items-center mb-2">
-                            <x-input-label value="Характеристики (JSON как пары ключ — значение)" />
-                            <x-secondary-button type="button" wire:click="addCharacteristicRow">+ Строка</x-secondary-button>
+                <div class="md:col-span-2">
+                    <label class="label">Фото запчасти</label>
+                    <div class="flex flex-wrap items-center gap-4">
+                        <div class="flex h-24 w-24 items-center justify-center overflow-hidden rounded-xl border border-stone-200 bg-stone-50 text-stone-300">
+                            @if($photo)
+                                <img src="{{ $photo->temporaryUrl() }}" class="h-full w-full object-cover">
+                            @elseif($existingImagePath && $isEditMode)
+                                <img src="{{ Storage::url($existingImagePath) }}" class="h-full w-full object-cover">
+                            @else
+                                <x-icon name="package" class="h-8 w-8" />
+                            @endif
                         </div>
-                        <div class="space-y-2 border rounded p-3 bg-white">
-                            @foreach($characteristicRows as $idx => $row)
-                                <div class="flex flex-wrap gap-2 items-start" wire:key="char-{{ $idx }}">
-                                    <x-text-input wire:model="characteristicRows.{{ $idx }}.key" placeholder="Название" class="flex-1 min-w-[120px]" />
-                                    <x-text-input wire:model="characteristicRows.{{ $idx }}.val" placeholder="Значение" class="flex-1 min-w-[120px]" />
-                                    <button type="button" wire:click="removeCharacteristicRow({{ $idx }})" class="text-red-600 text-sm px-2">Удалить</button>
+                        <div class="flex-1">
+                            <input type="file" wire:model="photo" accept="image/*" class="block w-full text-sm text-stone-500 file:mr-3 file:rounded-lg file:border-0 file:bg-teal-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-teal-700 hover:file:bg-teal-100">
+                            <div wire:loading wire:target="photo" class="mt-1 text-xs text-stone-500">Загрузка…</div>
+                            <p class="mt-1 text-xs text-stone-400">JPG/PNG до 5 МБ. Фото появится в каталоге и карточке запчасти.</p>
+                            @error('photo')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+                        </div>
+                    </div>
+                </div>
+
+                <div class="md:col-span-2">
+                    <label class="label">Характеристики (JSON)</label>
+                    <textarea wire:model="characteristicsJson" rows="5" class="field font-mono text-xs"
+                              placeholder='{"Резьба": "M20x1.5", "Высота": "96 мм", "Клапан": "Есть"}'></textarea>
+                    <p class="mt-1 text-xs text-stone-400">Введите один JSON-объект целиком. Ключи и значения отобразятся в карточке запчасти.</p>
+                    @error('characteristicsJson')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+                </div>
+
+                <div class="md:col-span-2">
+                    <label class="label">Совместимость с автомобилями</label>
+                    <p class="mb-2 text-xs text-stone-400">Отметьте марки и модели, к которым подходит деталь. Если ничего не отмечено — деталь универсальная.</p>
+                    <div class="max-h-64 overflow-y-auto rounded-xl border border-stone-200 p-3">
+                        @foreach($carModels as $brand => $models)
+                            <div class="mb-3 last:mb-0">
+                                <div class="mb-1 text-xs font-bold uppercase tracking-wide text-stone-500">{{ $brand }}</div>
+                                <div class="flex flex-wrap gap-2">
+                                    @foreach($models as $model)
+                                        <label class="flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 px-2 py-1 text-xs text-stone-600 hover:border-teal-300">
+                                            <input type="checkbox" wire:model="compatibleModelIds" value="{{ $model->id }}" class="rounded border-stone-300 text-teal-600 focus:ring-teal-500">
+                                            {{ $model->model }} <span class="text-stone-400">{{ $model->year }}</span>
+                                        </label>
+                                    @endforeach
                                 </div>
-                            @endforeach
-                        </div>
-                        <x-input-error :messages="$errors->get('characteristicRows.*.key')" class="mt-1" />
-                    </div>
-                </div>
-                <div class="mt-4 flex gap-2">
-                    <x-primary-button wire:click="store">
-                        {{ $isEditMode ? 'Обновить' : 'Создать' }}
-                    </x-primary-button>
-                    @if($isEditMode)
-                        <x-secondary-button wire:click="cancel">Отмена</x-secondary-button>
-                    @endif
-                </div>
-            </div>
-        @endif
-
-            <div class="mb-4">
-                <x-text-input wire:model.live="search" placeholder="Поиск по названию..." class="w-full" />
-            </div>
-
-            <div class="overflow-x-auto">
-                <table class="w-full text-left">
-                    <thead>
-                        <tr class="bg-gray-100">
-                            <th class="p-2 border w-20">Фото</th>
-                            <th class="p-2 border">Название</th>
-                            <th class="p-2 border">Цена</th>
-                            <th class="p-2 border">Действия</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach($parts as $part)
-                            <tr>
-                                <td class="p-2 border">
-                                    @if($part->image_path)
-                                        <img src="{{ Storage::url($part->image_path) }}" alt="" class="h-12 w-12 object-cover rounded border" />
-                                    @else
-                                        <span class="text-gray-400 text-xs">—</span>
-                                    @endif
-                                </td>
-                                <td class="p-2 border">{{ $part->name }}</td>
-                                <td class="p-2 border">{{ $part->retail_price }} руб.</td>
-                                <td class="p-2 border">
-                                    @if ($this->canManage())
-                                        <button type="button" wire:click="edit({{ $part->id }})" class="text-indigo-600">Ред.</button>
-                                        <button type="button" wire:click="askDelete({{ $part->id }}, @js($part->name))" class="text-red-600 ml-2">Удалить</button>
-                                    @else
-                                        <span class="text-gray-400 text-sm">Только просмотр</span>
-                                    @endif
-                                </td>
-                            </tr>
+                            </div>
                         @endforeach
-                    </tbody>
-                </table>
+                    </div>
+                    @error('compatibleModelIds.*')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+                </div>
             </div>
 
-            <div class="mt-4">
-                {{ $parts->links() }}
+            <div class="mt-5 flex gap-2">
+                <button type="button" wire:click="store" class="rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800">{{ $isEditMode ? 'Обновить' : 'Создать' }}</button>
+                <button type="button" wire:click="cancel" class="rounded-xl border border-stone-300 px-4 py-2.5 text-sm font-semibold text-stone-600">Отмена</button>
             </div>
         </div>
+    @else
+        <div class="card overflow-hidden">
+        <div class="border-b border-stone-100 p-4">
+            <div class="relative max-w-md">
+                <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-stone-400"><x-icon name="search" class="h-4 w-4" /></span>
+                <input wire:model.live.debounce.300ms="search" placeholder="Поиск по названию…" class="field pl-9">
+            </div>
+        </div>
+
+        <div class="overflow-x-auto">
+            <table class="table-modern">
+                <thead><tr><th>Фото</th><th>Название</th><th>Категория</th><th>Остаток</th><th>Совместимость</th><th>Цена</th><th></th></tr></thead>
+                <tbody>
+                    @forelse($parts as $part)
+                        <tr>
+                            <td>
+                                <div class="flex h-12 w-12 items-center justify-center overflow-hidden rounded-lg border border-stone-200 bg-stone-50">
+                                    @if($part->image_path)
+                                        <img src="{{ Storage::url($part->image_path) }}" alt="" class="h-full w-full object-cover">
+                                    @else
+                                        <x-icon name="package" class="h-6 w-6 text-stone-300" />
+                                    @endif
+                                </div>
+                            </td>
+                            <td>
+                                <a href="{{ route('parts.detail', $part->id) }}" class="font-semibold text-stone-900 hover:text-teal-700">{{ $part->name }}</a>
+                                <div class="text-[11px] text-stone-400">{{ $part->manufacturer ?? '—' }}</div>
+                            </td>
+                            <td class="text-xs text-stone-500">{{ $part->category ?? '—' }}</td>
+                            <td class="text-sm font-bold {{ (int) ($part->stock_qty ?? 0) <= 3 ? 'text-rose-600' : 'text-stone-800' }}">{{ (int) ($part->stock_qty ?? 0) }} шт.</td>
+                            <td class="text-xs text-stone-500">{{ $part->compatible_models_count > 0 ? $part->compatible_models_count.' моделей' : 'Универсальная' }}</td>
+                            <td class="font-semibold">{{ number_format($part->retail_price, 2, '.', ' ') }} ₽</td>
+                            <td class="whitespace-nowrap text-right">
+                                <a href="{{ route('parts.detail', $part->id) }}" class="text-xs font-semibold text-teal-700 hover:underline">Открыть</a>
+                                @if ($this->canManage())
+                                    <button type="button" wire:click="edit({{ $part->id }})" class="ml-3 text-xs font-semibold text-stone-600 hover:underline">Ред.</button>
+                                    <button type="button" wire:click="askDelete({{ $part->id }}, @js($part->name))" class="ml-3 text-xs font-semibold text-rose-600 hover:underline">Удалить</button>
+                                @endif
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="7" class="py-10 text-center text-stone-400">Запчасти не найдены</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+
+        <div class="p-4">{{ $parts->links() }}</div>
     </div>
+    @endif
 </div>

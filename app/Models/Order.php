@@ -6,21 +6,46 @@ use Illuminate\Database\Eloquent\Model;
 
 class Order extends Model
 {
+    public const STATUS_NEW = 'new';
+    public const STATUS_ACCEPTED = 'accepted';
+    public const STATUS_IN_PROGRESS = 'in_progress';
+    public const STATUS_READY = 'ready';
+    public const STATUS_COMPLETED = 'completed';
+    public const STATUS_CANCELLED = 'cancelled';
+
     protected $fillable = [
-        'user_id', 'car_id', 'workplace_id', 'employee_id',
-        'ordered_at', 'deadline', 'completed_at', 'status',
-        'subtotal_amount', 'discount_percent', 'discount_amount', 'total_amount',
+        'user_id', 'car_id', 'workplace_id', 'employee_id', 'branch_id',
+        'ordered_at', 'deadline', 'completed_at', 'status', 'complaint',
+        'payment_method', 'promo_code_id', 'promo_discount', 'paid_at',
+        'subtotal_amount', 'discount_percent', 'discount_amount', 'buffer_minutes', 'total_amount',
     ];
 
     protected $casts = [
         'ordered_at' => 'datetime',
         'deadline' => 'datetime',
         'completed_at' => 'datetime',
+        'paid_at' => 'datetime',
+        'subtotal_amount' => 'float',
+        'discount_amount' => 'float',
+        'promo_discount' => 'float',
+        'total_amount' => 'float',
+        'discount_percent' => 'integer',
+        'buffer_minutes' => 'integer',
     ];
 
     public function workplace()
     {
         return $this->belongsTo(Workplace::class);
+    }
+
+    public function branch()
+    {
+        return $this->belongsTo(Branch::class);
+    }
+
+    public function promoCode()
+    {
+        return $this->belongsTo(PromoCode::class);
     }
 
     public function client()
@@ -95,11 +120,11 @@ class Order extends Model
     {
         return [
             'new' => ['label' => 'Новый', 'color' => 'bg-blue-100 text-blue-800'],
-            'accepted' => ['label' => 'Принят', 'color' => 'bg-sky-100 text-sky-800'],
-            'in_progress' => ['label' => 'В работе', 'color' => 'bg-yellow-100 text-yellow-800'],
-            'ready' => ['label' => 'Готов', 'color' => 'bg-purple-100 text-purple-800'],
-            'completed' => ['label' => 'Завершён', 'color' => 'bg-green-100 text-green-800'],
-            'cancelled' => ['label' => 'Отменён', 'color' => 'bg-red-100 text-red-800'],
+            'accepted' => ['label' => 'Подтверждён', 'color' => 'bg-sky-100 text-sky-800'],
+            'in_progress' => ['label' => 'В работе', 'color' => 'bg-amber-100 text-amber-800'],
+            'ready' => ['label' => 'Готов', 'color' => 'bg-violet-100 text-violet-800'],
+            'completed' => ['label' => 'Завершён', 'color' => 'bg-emerald-100 text-emerald-800'],
+            'cancelled' => ['label' => 'Отменён', 'color' => 'bg-rose-100 text-rose-800'],
         ];
     }
 
@@ -113,21 +138,65 @@ class Order extends Model
         return self::statusLabels()[$status]['color'] ?? 'bg-gray-100 text-gray-800';
     }
 
+    public function getBookingEndAttribute(): ?\Illuminate\Support\Carbon
+    {
+        return $this->deadline?->copy()->addMinutes((int) $this->buffer_minutes);
+    }
+
+    public function getDurationMinutesAttribute(): int
+    {
+        if (! $this->ordered_at || ! $this->deadline) {
+            return 0;
+        }
+
+        return max(0, $this->ordered_at->diffInMinutes($this->deadline));
+    }
+
     public function applyClientDiscount(): void
+    {
+        $this->recalculateTotals();
+    }
+
+    public function recalculateTotals(): void
     {
         $this->loadMissing('client', 'items');
 
         $subtotal = (float) $this->items->sum(fn ($item) => $item->price * $item->quantity);
         $percent = (int) ($this->client?->discount ?? 0);
         $percent = max(0, min(100, $percent));
-        $discountAmount = round($subtotal * $percent / 100, 2);
-        $total = max(0, round($subtotal - $discountAmount, 2));
+        $clientDiscount = round($subtotal * $percent / 100, 2);
+
+        $promoDiscount = 0.0;
+        if ($this->promo_code_id && $promo = $this->promoCode) {
+            $serviceSubtotal = (float) $this->items
+                ->where('type', 'service')
+                ->sum(fn ($item) => $item->price * $item->quantity);
+
+            $promoBase = $promo->service_category
+                ? $serviceSubtotal
+                : max(0, $subtotal - $clientDiscount);
+
+            $promoDiscount = min(
+                $promo->discountFor($promoBase),
+                max(0, $subtotal - $clientDiscount)
+            );
+        }
+
+        $total = max(0, round($subtotal - $clientDiscount - $promoDiscount, 2));
 
         $this->update([
             'subtotal_amount' => $subtotal,
             'discount_percent' => $percent,
-            'discount_amount' => $discountAmount,
+            'discount_amount' => $clientDiscount,
+            'promo_discount' => $promoDiscount,
             'total_amount' => $total,
         ]);
+    }
+
+    public function markPaidIfComplete(): void
+    {
+        if ($this->isFullyPaid() && $this->paid_at === null) {
+            $this->update(['paid_at' => now()]);
+        }
     }
 }

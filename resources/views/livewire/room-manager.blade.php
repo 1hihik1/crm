@@ -21,6 +21,7 @@ new class extends Component
 
     public ?int $room_id = null;
     public bool $room_edit = false;
+    public ?int $r_branch_id = null;
     public string $r_name = '';
     public string $r_address = '';
     public string $r_area = '';
@@ -39,6 +40,7 @@ new class extends Component
     protected function roomRules(): array
     {
         return [
+            'r_branch_id' => 'nullable|exists:branches,id',
             'r_name' => 'required|string|max:255',
             'r_address' => 'nullable|string|max:255',
             'r_area' => 'nullable|numeric|min:0',
@@ -58,6 +60,7 @@ new class extends Component
     {
         return [
             'rooms' => Room::query()
+                ->with('branch')
                 ->when($this->room_search !== '', fn ($q) => $q->where('name', 'like', "%{$this->room_search}%"))
                 ->withCount('workplaces')
                 ->latest()
@@ -84,6 +87,7 @@ new class extends Component
         Room::updateOrCreate(
             ['id' => $this->room_id],
             [
+                'branch_id' => $this->r_branch_id,
                 'name' => $this->r_name,
                 'address' => $this->r_address ?: null,
                 'area' => $this->r_area === '' ? null : $this->r_area,
@@ -99,6 +103,7 @@ new class extends Component
     {
         $room = Room::findOrFail($id);
         $this->room_id = $id;
+        $this->r_branch_id = $room->branch_id;
         $this->r_name = $room->name;
         $this->r_address = (string) ($room->address ?? '');
         $this->r_area = $room->area !== null ? (string) $room->area : '';
@@ -149,7 +154,7 @@ new class extends Component
 
     public function resetRoomForm(): void
     {
-        $this->reset(['room_id', 'room_edit', 'r_name', 'r_address', 'r_area', 'r_purpose']);
+        $this->reset(['room_id', 'room_edit', 'r_branch_id', 'r_name', 'r_address', 'r_area', 'r_purpose']);
     }
 
     public function storeWorkplace(): void
@@ -218,6 +223,16 @@ new class extends Component
                             <h4 class="font-medium mb-3">{{ $room_edit ? 'Изменить помещение' : 'Новое помещение' }}</h4>
                             <div class="grid grid-cols-1 gap-3">
                                 <div>
+                                    <x-input-label value="Филиал" />
+                                    <select wire:model.live="r_branch_id" class="field mt-1">
+                                        <option value="">— без филиала —</option>
+                                        @foreach(\App\Models\Branch::orderBy('name')->get() as $branch)
+                                            <option value="{{ $branch->id }}">{{ $branch->name }} · {{ $branch->address }}</option>
+                                        @endforeach
+                                    </select>
+                                    <x-input-error :messages="$errors->get('r_branch_id')" class="mt-1" />
+                                </div>
+                                <div>
                                     <x-input-label value="Название" />
                                     <x-text-input wire:model.live="r_name" class="w-full mt-1" />
                                     <x-input-error :messages="$errors->get('r_name')" class="mt-1" />
@@ -251,6 +266,7 @@ new class extends Component
                                 <thead>
                                     <tr class="bg-gray-100">
                                         <th class="p-2 border">Название</th>
+                                        <th class="p-2 border">Филиал</th>
                                         <th class="p-2 border">Адрес</th>
                                         <th class="p-2 border">Боксы</th>
                                         <th class="p-2 border">Действия</th>
@@ -260,6 +276,7 @@ new class extends Component
                                     @foreach($rooms as $room)
                                         <tr>
                                             <td class="p-2 border font-medium">{{ $room->name }}</td>
+                                            <td class="p-2 border">{{ $room->branch?->name ?? '—' }}</td>
                                             <td class="p-2 border">{{ $room->address ?? '—' }}</td>
                                             <td class="p-2 border">{{ $room->workplaces_count }}</td>
                                             <td class="p-2 border whitespace-nowrap">

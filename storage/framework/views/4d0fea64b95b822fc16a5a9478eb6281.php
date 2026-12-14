@@ -28,5 +28,5 @@ foreach ($attributes->all() as $__key => $__value) {
 
 unset($__defined_vars, $__key, $__value); ?>
 
-<input <?php if($disabled): echo 'disabled'; endif; ?> <?php echo e($attributes->merge(['class' => 'border-gray-300 focus:border-indigo-500 focus:ring-indigo-500 rounded-md shadow-sm'])); ?>>
+<input <?php if($disabled): echo 'disabled'; endif; ?> <?php echo e($attributes->merge(['class' => 'w-full rounded-xl border-stone-300 bg-white text-sm text-stone-800 shadow-sm placeholder:text-stone-400 focus:border-teal-500 focus:ring-teal-500 disabled:bg-stone-100 disabled:text-stone-400'])); ?>>
 <?php /**PATH C:\Users\1\php_project\crm\resources\views/components/text-input.blade.php ENDPATH**/ ?>

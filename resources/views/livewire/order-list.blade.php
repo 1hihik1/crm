@@ -1,247 +1,224 @@
 <?php
 
-use App\Models\Order;
 use App\Livewire\Concerns\WithCompleteOrderConfirmation;
+use App\Livewire\Concerns\WithDeleteConfirmation;
+use App\Models\Order;
+use Illuminate\Support\Facades\Auth;
 use Livewire\Volt\Component;
 use Livewire\WithPagination;
-use Illuminate\Support\Facades\Auth;
 
 new class extends Component
 {
     use WithCompleteOrderConfirmation;
+    use WithDeleteConfirmation;
     use WithPagination;
 
     public string $search = '';
+    public string $filterStatus = '';
 
-    public string $filterStatus = ''; // Пустая строка = все заказы
-
-    // Сброс пагинации при вводе поиска
-    public function updatingSearch()
+    public function updatingSearch(): void
     {
         $this->resetPage();
     }
 
-    // Установка фильтра по статусу
-    public function setFilter(string $status)
+    public function setFilter(string $status): void
     {
         $this->filterStatus = $status;
         $this->resetPage();
     }
 
-    // Получение данных для таблицы
     public function with(): array
     {
-        // Подгружаем связи, чтобы не было N+1 проблемы
-        $query = Order::with(['client', 'car', 'employee']);
+        $user = Auth::user();
+        $query = Order::with(['client', 'car', 'employee', 'branch', 'items', 'payments']);
 
-        //клиент видит только свои заказы
-        if (Auth::user()?->isClient()) {
-            $query->where('user_id', Auth::id());
+        if ($user?->isClient()) {
+            $query->where('user_id', $user->id);
+        } elseif ($user?->isMechanic()) {
+            $query->where('employee_id', $user->id);
         }
 
-        // Фильтр по статусу
         if ($this->filterStatus !== '') {
             $query->where('status', $this->filterStatus);
         }
 
-        // Поиск по ID, имени клиента или госномеру
         if ($this->search !== '') {
             $query->where(function ($q) {
                 $q->where('id', 'like', "%{$this->search}%")
-                    ->orWhereHas('client', fn ($q) => $q->where('name', 'like', "%{$this->search}%"))
-                    ->orWhereHas('car', fn ($q) => $q->where('license_plate', 'like', "%{$this->search}%"));
+                    ->orWhereHas('client', fn ($q) => $q->where('name', 'like', "%{$this->search}%")->orWhere('surname', 'like', "%{$this->search}%"))
+                    ->orWhereHas('car', fn ($q) => $q->where('license_plate', 'like', "%{$this->search}%"))
+                    ->orWhereHas('employee', fn ($q) => $q->where('name', 'like', "%{$this->search}%"));
             });
         }
 
         return [
             'orders' => $query->latest('ordered_at')->paginate(10),
             'statuses' => Order::statusLabels(),
+            'user' => $user,
         ];
     }
 
-    // БЫСТРЫЕ ДЕЙСТВИЯ (Quick Actions)
-    public function changeStatus(int $id, string $newStatus)
+    public function changeStatus(int $id, string $newStatus): void
     {
-        // Запрещаем клиентам менять статусы
-        if (Auth::user()?->isClient()) {
+        $user = Auth::user();
+        $order = Order::with('payments')->findOrFail($id);
+
+        if ($user?->isClient()) {
             abort(403);
         }
 
-        $order = Order::findOrFail($id);
-        $data = ['status' => $newStatus];
+        if ($user?->isMechanic()) {
+            if ($order->employee_id !== $user->id) {
+                abort(403);
+            }
+            if (! in_array($newStatus, [Order::STATUS_IN_PROGRESS, Order::STATUS_READY], true)) {
+                session()->flash('order_error', 'Механик может только начать работу или отметить заказ готовым.');
+                return;
+            }
+        }
 
-        // Если заказ завершается, автоматически ставим дату завершения
-        if ($newStatus === 'completed') {
+        if ($newStatus === Order::STATUS_COMPLETED && ! $order->isFullyPaid()) {
+            session()->flash('order_error', 'Нельзя завершить заказ #'.$order->id.': он ещё не оплачен. Сначала примите оплату.');
+            return;
+        }
+
+        $data = ['status' => $newStatus];
+        if ($newStatus === Order::STATUS_COMPLETED) {
             $data['completed_at'] = now();
         }
 
         $order->update($data);
+        session()->flash('message', 'Статус заказа #'.$order->id.' обновлён.');
     }
 
-    // Удаление
-    public function deleteOrder(int $id)
+    public function deleteOrder(int $id): void
     {
-        if (Auth::user()?->isClient()) {
+        if (! Auth::user()?->isAdmin()) {
             abort(403);
         }
+
         Order::findOrFail($id)->delete();
+        session()->flash('message', 'Заказ удалён.');
     }
-};
-?>
 
-<div class="py-12">
-    <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
+    public function delete(int $id): void
+    {
+        $this->deleteOrder($id);
+    }
+}; ?>
 
-        @include('livewire.partials.complete-order-modal')
-        
-        <!-- Шапка: Заголовок и кнопка создания -->
-        <div class="flex justify-between items-center mb-6">
-            <h2 class="text-2xl font-bold text-gray-800">Управление заказами</h2>
-            
-            @if (!Auth::user()->isClient())
-                <!-- Перенаправляет на страницу создания (которую мы сделаем следующей) -->
-                <a href="{{ route('orders.detail', ['id' => 'new']) }}" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded shadow">
-                    + Создать заказ
-                </a>
-            @endif
+<div>
+    <div class="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+            <div class="text-[11px] font-bold uppercase tracking-[0.18em] text-teal-700">Работа</div>
+            <h1 class="mt-1 text-2xl font-extrabold text-stone-900 sm:text-3xl">Заказы</h1>
+            <p class="mt-1 muted">
+                @if($user->isClient()) Ваши записи и заказы.
+                @elseif($user->isMechanic()) Заказы, назначенные на вас.
+                @else Все записи сервиса, оплаты и статусы.
+                @endif
+            </p>
         </div>
-
-        <div class="bg-white shadow sm:rounded-lg overflow-hidden">
-            
-            <!-- Панель управления: Фильтры и Поиск -->
-            <div class="p-4 border-b bg-gray-50 flex flex-col md:flex-row justify-between items-center gap-4">
-                
-                <!-- Вкладки фильтров (Кнопки) -->
-                <div class="flex space-x-2 overflow-x-auto pb-2 md:pb-0 w-full md:w-auto">
-                    <button wire:click="setFilter('')" 
-                            class="px-4 py-2 rounded-full text-sm font-medium transition-colors 
-                            {{ $filterStatus === '' ? 'bg-gray-800 text-white' : 'bg-white text-gray-600 hover:bg-gray-200 border' }}">
-                        Все
-                    </button>
-                    @foreach($statuses as $key => $status)
-                        <button wire:click="setFilter('{{ $key }}')" 
-                                class="px-4 py-2 rounded-full text-sm font-medium transition-colors border
-                                {{ $filterStatus === $key ? $status['color'] . ' border-transparent ring-2 ring-offset-1 ring-gray-400' : 'bg-white text-gray-600 hover:bg-gray-100' }}">
-                            {{ $status['label'] }}
-                        </button>
-                    @endforeach
-                </div>
-
-                <!-- Поиск -->
-                <div class="w-full md:w-1/3 relative">
-                    <input wire:model.live="search" type="text" placeholder="Поиск (№, Клиент, Госномер)..." 
-                           class="w-full pl-10 pr-4 py-2 rounded-lg border-gray-300 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm text-sm">
-                    <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                        <svg class="h-5 w-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
-                        </svg>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Таблица -->
-            <div class="overflow-x-auto">
-                <table class="min-w-full divide-y divide-gray-200">
-                    <thead class="bg-gray-50">
-                        <tr>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">№ / Дата</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Клиент / Авто</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Статус</th>
-                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Итого</th>
-                            <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Действия</th>
-                        </tr>
-                    </thead>
-                    <tbody class="bg-white divide-y divide-gray-200">
-                        @forelse($orders as $order)
-                            <tr class="hover:bg-gray-50 transition-colors">
-                                
-                                <!-- ID и Дата -->
-                                <td class="px-6 py-4 whitespace-nowrap">
-                                    <div class="font-bold text-gray-900">#{{ $order->id }}</div>
-                                    <div class="text-sm text-gray-500">{{ $order->ordered_at?->format('d.m.Y H:i') }}</div>
-                                </td>
-
-                                <!-- Клиент и Авто -->
-                                <td class="px-6 py-4">
-                                    <div class="text-sm font-medium text-gray-900">{{ $order->client?->name ?? 'Неизвестен' }}</div>
-                                    <div class="text-sm text-gray-500">{{ $order->car?->brand }} {{ $order->car?->model }} ({{ $order->car?->license_plate ?? 'Б/Н' }})</div>
-                                </td>
-
-                                <!-- Статус (Цветной бейдж) -->
-                                <td class="px-6 py-4 whitespace-nowrap">
-                                    @php
-                                        $statusClass = $statuses[$order->status]['color'] ?? 'bg-gray-100 text-gray-800';
-                                        $statusLabel = $statuses[$order->status]['label'] ?? $order->status;
-                                    @endphp
-                                    <span class="px-3 py-1 inline-flex text-xs leading-5 font-semibold rounded-full {{ $statusClass }}">
-                                        {{ $statusLabel }}
-                                    </span>
-                                </td>
-
-                                <!-- Сумма -->
-                                <td class="px-6 py-4 whitespace-nowrap text-sm font-bold text-gray-900">
-                                    {{ number_format($order->total_amount, 2, '.', ' ') }} ₽
-                                </td>
-
-                                <!-- Действия (Умные кнопки) -->
-                                <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                                    <div class="flex items-center justify-end space-x-3">
-                                        
-                                        <!-- Ссылка внутрь заказа (Детали) -->
-                                        <a href="{{ route('orders.detail', $order->id) }}" class="text-indigo-600 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 px-3 py-1 rounded transition-colors">
-                                            Открыть
-                                        </a>
-
-                                        <!-- Быстрые действия только для персонала -->
-@if (!Auth::user()?->isClient())
-                                            <!-- Если новый -> В работу -->
-                                            @if($order->status === 'new')
-                                                <button wire:click="changeStatus({{ $order->id }}, 'in_progress')" class="text-yellow-600 hover:text-yellow-900 font-bold" title="Взять в работу">
-                                                    В работу
-                                                </button>
-                                            @endif
-
-                                            <!-- Если в работе -> Готов -->
-                                            @if($order->status === 'in_progress')
-                                                <button wire:click="changeStatus({{ $order->id }}, 'ready')" class="text-purple-600 hover:text-purple-900 font-bold" title="Отметить готовым">
-                                                    Готов
-                                                </button>
-                                            @endif
-
-                                            <!-- Если готов -> Завершить (выдать клиенту) -->
-                                            @if($order->status === 'ready')
-                                                <button type="button"
-                                                        wire:click="askCompleteOrder({{ $order->id }}, @js('заказ #'.$order->id))"
-                                                        class="text-green-600 hover:text-green-900 font-bold"
-                                                        title="Завершить заказ">
-                                                    Завершить
-                                                </button>
-                                            @endif
-                                            
-                                            <!-- Удалить -->
-                                            <button wire:click="deleteOrder({{ $order->id }})" wire:confirm="Точно удалить заказ?" class="text-red-400 hover:text-red-600 ml-2" title="Удалить">
-                                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
-                                            </button>
-                                        @endif
-                                    </div>
-                                </td>
-                            </tr>
-                        @empty
-                            <tr>
-                                <td colspan="5" class="px-6 py-10 text-center text-gray-500">
-                                    <svg class="mx-auto h-12 w-12 text-gray-400 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
-                                    Заказов пока нет или они не найдены.
-                                </td>
-                            </tr>
-                        @endforelse
-                    </tbody>
-                </table>
-            </div>
-
-            <!-- Пагинация -->
-            <div class="p-4 border-t bg-gray-50">
-                {{ $orders->links() }}
-            </div>
-        </div>
+        @if($user->isAdmin() || $user->isManager())
+            <a href="{{ route('orders.detail', ['id' => 'new']) }}" class="inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-teal-800">
+                <x-icon name="plus" class="h-4 w-4" /> Создать заказ
+            </a>
+        @endif
     </div>
+
+    @if (session()->has('order_error'))
+        <div class="mb-5 alert-error">{{ session('order_error') }}</div>
+    @endif
+
+    <div class="card overflow-hidden">
+        <div class="flex flex-col gap-4 border-b border-stone-100 p-4 md:flex-row md:items-center md:justify-between">
+            <div class="flex w-full gap-2 overflow-x-auto pb-1 md:w-auto md:pb-0">
+                <button wire:click="setFilter('')" class="shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold {{ $filterStatus === '' ? 'bg-stone-800 text-white' : 'border border-stone-200 bg-white text-stone-600 hover:bg-stone-50' }}">Все</button>
+                @foreach($statuses as $key => $status)
+                    <button wire:click="setFilter('{{ $key }}')" class="shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold {{ $filterStatus === $key ? 'bg-teal-700 text-white' : 'border border-stone-200 bg-white text-stone-600 hover:bg-stone-50' }}">{{ $status['label'] }}</button>
+                @endforeach
+            </div>
+            <div class="relative w-full md:w-72">
+                <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-stone-400"><x-icon name="search" class="h-4 w-4" /></span>
+                <input wire:model.live.debounce.300ms="search" type="text" placeholder="№, клиент, мастер, номер…" class="field pl-9">
+            </div>
+        </div>
+
+        <div class="overflow-x-auto">
+            <table class="table-modern">
+                <thead>
+                    <tr>
+                        <th>Заказ</th>
+                        <th>Клиент / авто</th>
+                        <th>Запись</th>
+                        <th>Мастер / филиал</th>
+                        <th>Статус</th>
+                        <th>Оплата</th>
+                        <th class="text-right">Итого</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @forelse($orders as $order)
+                        <tr>
+                            <td>
+                                <div class="font-bold text-stone-900">#{{ $order->id }}</div>
+                                <div class="text-[11px] text-stone-400">{{ $order->created_at->format('d.m.Y') }}</div>
+                            </td>
+                            <td>
+                                <div class="text-sm font-semibold text-stone-800">{{ $order->client?->full_name ?? $order->client?->name ?? 'Неизвестен' }}</div>
+                                <div class="text-[11px] text-stone-500">{{ $order->car?->brand }} {{ $order->car?->model }} · {{ $order->car?->license_plate ?? 'б/н' }}</div>
+                            </td>
+                            <td class="whitespace-nowrap">
+                                <div class="text-sm font-medium text-stone-700">{{ $order->ordered_at?->format('d.m.Y') }}</div>
+                                <div class="text-[11px] text-stone-400">{{ $order->ordered_at?->format('H:i') }}@if($order->deadline)–{{ $order->deadline->format('H:i') }}@endif</div>
+                            </td>
+                            <td>
+                                <div class="text-sm text-stone-700">{{ $order->employee?->full_name ?? '—' }}</div>
+                                <div class="text-[11px] text-stone-400">{{ $order->branch?->name ?? 'Филиал не указан' }}</div>
+                            </td>
+                            <td><span class="badge {{ $statuses[$order->status]['color'] ?? 'bg-stone-100 text-stone-600' }}">{{ $statuses[$order->status]['label'] ?? $order->status }}</span></td>
+                            <td>
+                                <span class="badge {{ $order->payment_status === 'paid' ? 'bg-emerald-100 text-emerald-800' : ($order->payment_status === 'partial' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700') }}">
+                                    {{ Order::paymentStatusLabel($order->payment_status) }}
+                                </span>
+                            </td>
+                            <td class="whitespace-nowrap text-right font-bold text-stone-900">{{ number_format($order->total_amount, 0, '.', ' ') }} ₽</td>
+                            <td class="whitespace-nowrap text-right">
+                                <a href="{{ route('orders.detail', $order->id) }}" class="text-xs font-semibold text-teal-700 hover:underline">Открыть</a>
+
+                                @if($user->isMechanic() && $order->employee_id === $user->id)
+                                    @if(in_array($order->status, ['new', 'accepted']))
+                                        <button wire:click="changeStatus({{ $order->id }}, 'in_progress')" class="ml-3 text-xs font-semibold text-amber-700 hover:underline">В работу</button>
+                                    @elseif($order->status === 'in_progress')
+                                        <button wire:click="changeStatus({{ $order->id }}, 'ready')" class="ml-3 text-xs font-semibold text-violet-700 hover:underline">Готово</button>
+                                    @endif
+                                @elseif($user->isAdmin() || $user->isManager())
+                                    @if($order->status === 'new')
+                                        <button wire:click="changeStatus({{ $order->id }}, 'accepted')" class="ml-3 text-xs font-semibold text-sky-700 hover:underline">Принять</button>
+                                    @elseif($order->status === 'accepted')
+                                        <button wire:click="changeStatus({{ $order->id }}, 'in_progress')" class="ml-3 text-xs font-semibold text-amber-700 hover:underline">В работу</button>
+                                    @elseif($order->status === 'in_progress')
+                                        <button wire:click="changeStatus({{ $order->id }}, 'ready')" class="ml-3 text-xs font-semibold text-violet-700 hover:underline">Готов</button>
+                                    @elseif($order->status === 'ready')
+                                        <button wire:click="askCompleteOrder({{ $order->id }}, @js('заказ #'.$order->id))" class="ml-3 text-xs font-semibold text-emerald-700 hover:underline">Завершить</button>
+                                    @endif
+                                    @if($user->isAdmin())
+                                        <button wire:click="askDelete({{ $order->id }}, @js('заказ #'.$order->id))" class="ml-3 text-xs font-semibold text-rose-500 hover:underline">Удалить</button>
+                                    @endif
+                                @endif
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="8" class="py-12 text-center text-stone-400">Заказов пока нет</td></tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+
+        <div class="p-4">{{ $orders->links() }}</div>
+    </div>
+
+    @include('livewire.partials.complete-order-modal')
+    @include('livewire.partials.delete-modal')
 </div>

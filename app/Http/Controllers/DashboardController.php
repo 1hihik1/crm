@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Branch;
 use App\Models\Car;
 use App\Models\Order;
 use App\Models\Part;
 use App\Models\Payment;
 use App\Models\Purchase;
+use App\Models\Recommendation;
 use App\Models\Service;
 use App\Models\Supplier;
 use App\Models\User;
@@ -81,20 +83,37 @@ class DashboardController extends Controller
                 ->get(),
             'busyWorkplaces' => Workplace::whereHas('orders', fn ($q) => $q->where('status', 'in_progress'))->count(),
             'totalWorkplaces' => Workplace::count(),
+            'branchesCount' => Branch::count(),
+            'branches' => Branch::withCount(['workplaces', 'mechanics', 'managers'])->orderBy('name')->get(),
+            'upcomingBookings' => Order::with(['client', 'car', 'employee', 'branch'])
+                ->where('ordered_at', '>', $now)
+                ->whereNotIn('status', ['cancelled', 'completed'])
+                ->orderBy('ordered_at')
+                ->limit(6)
+                ->get(),
         ];
     }
 
     protected function clientData(User $user): array
     {
-        $orders = Order::with(['car', 'workplace', 'payments'])
+        $orders = Order::with(['car', 'workplace', 'payments', 'branch', 'employee', 'items.service'])
             ->where('user_id', $user->id)
             ->latest('ordered_at')
+            ->get();
+
+        $recommendations = Recommendation::with(['car', 'author'])
+            ->whereHas('car', fn ($q) => $q->where('user_id', $user->id))
+            ->latest()
+            ->limit(5)
             ->get();
 
         return [
             'clientCars' => Car::where('user_id', $user->id)->get(),
             'clientOrders' => $orders,
             'clientActiveOrders' => $orders->whereNotIn('status', ['completed', 'cancelled']),
+            'clientUpcoming' => $orders->where('ordered_at', '>=', now())->whereNotIn('status', ['cancelled', 'completed'])->sortBy('ordered_at'),
+            'clientPromoCount' => $user->availablePromoCodes()->count(),
+            'clientRecommendations' => $recommendations,
         ];
     }
 
@@ -203,10 +222,24 @@ class DashboardController extends Controller
                 ->latest('completed_at')
                 ->limit(10)
                 ->get(),
-            'mechanicQueue' => Order::with(['car', 'client', 'workplace'])
-                ->where('status', 'accepted')
+            'mechanicQueue' => Order::with(['car', 'client', 'workplace', 'branch'])
+                ->where('employee_id', $user->id)
+                ->where('status', Order::STATUS_ACCEPTED)
                 ->latest('ordered_at')
                 ->limit(15)
+                ->get(),
+            'mechanicUpcoming' => Order::with(['car', 'client', 'branch', 'workplace'])
+                ->where('employee_id', $user->id)
+                ->where('ordered_at', '>', now())
+                ->whereNotIn('status', ['cancelled', 'completed'])
+                ->orderBy('ordered_at')
+                ->limit(8)
+                ->get(),
+            'mechanicToday' => Order::with(['car', 'client', 'branch', 'workplace'])
+                ->where('employee_id', $user->id)
+                ->whereDate('ordered_at', today())
+                ->whereNotIn('status', ['cancelled'])
+                ->orderBy('ordered_at')
                 ->get(),
         ];
     }
